@@ -66,8 +66,11 @@ docker compose down
 | API health | http://localhost:8080/pay-api/health |
 | API ready | http://localhost:8080/pay-api/ready |
 | API transactions | http://localhost:8080/pay-api/transactions |
+| **Swagger UI (GET/POST methods)** | http://localhost:8080/pay-api/docs |
+| ReDoc | http://localhost:8080/pay-api/redoc |
 
-> Note: use the `/pay-api/...` paths. Plain `http://localhost:8080/health` hits the Next.js app and returns 404.
+> Note: use the `/pay-api/...` paths. Plain `http://localhost:8080/health` hits the Next.js app and returns 404.  
+> `/pay` is **POST only** — open Swagger to try it, or use the Web UI.
 
 ### Compose
 
