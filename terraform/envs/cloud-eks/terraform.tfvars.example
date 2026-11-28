@@ -1,0 +1,6 @@
+project            = "paypulse"
+aws_region         = "us-east-1"
+vpc_cidr           = "10.20.0.0/16"
+availability_zones = ["us-east-1a", "us-east-1b"]
+node_instance_types = ["t3.medium"]
+node_desired_size  = 2

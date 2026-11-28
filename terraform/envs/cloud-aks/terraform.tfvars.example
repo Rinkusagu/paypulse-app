@@ -1,0 +1,5 @@
+project      = "paypulse"
+location     = "eastus"
+acr_name     = "paypulseacrCHANGEME"
+node_vm_size = "Standard_B2s"
+node_count   = 2

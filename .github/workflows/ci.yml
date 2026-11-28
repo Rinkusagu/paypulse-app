@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+  id-token: write
+  packages: write
+
+env:
+  IMAGE_TAG: sha-${{ github.sha }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff pytest httpx
+          pip install -r services/payment-api/requirements.txt
+          pip install -r services/ledger-worker/requirements.txt
+      - name: Lint
+        run: ruff check services tests
+      - name: Unit tests
+        run: pytest -q
+
+  build-and-promote:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+        continue-on-error: true
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+        continue-on-error: true
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        continue-on-error: true
+
+      - name: Login to ACR
+        id: acr
+        run: |
+          if [ -n "${{ secrets.ACR_LOGIN_SERVER }}" ]; then
+            az acr login --name "${{ secrets.ACR_NAME }}"
+            echo "logged_in=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "logged_in=false" >> "$GITHUB_OUTPUT"
+          fi
+        continue-on-error: true
+
+      - name: Build images
+        run: |
+          docker build -t paypulse/payment-api:${{ env.IMAGE_TAG }} -f docker/payment-api.Dockerfile .
+          docker build -t paypulse/ledger-worker:${{ env.IMAGE_TAG }} -f docker/ledger-worker.Dockerfile .
+          docker build -t paypulse/web:${{ env.IMAGE_TAG }} -f docker/web.Dockerfile \
+            --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 .
+
+      - name: Push to ECR
+        if: steps.ecr.outcome == 'success'
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          for svc in payment-api ledger-worker web; do
+            docker tag paypulse/$svc:${{ env.IMAGE_TAG }} $REGISTRY/paypulse/$svc:${{ env.IMAGE_TAG }}
+            docker push $REGISTRY/paypulse/$svc:${{ env.IMAGE_TAG }}
+          done
+          echo "ECR_REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
+
+      - name: Push to ACR
+        if: steps.acr.outputs.logged_in == 'true'
+        env:
+          ACR: ${{ secrets.ACR_LOGIN_SERVER }}
+        run: |
+          for svc in payment-api ledger-worker web; do
+            docker tag paypulse/$svc:${{ env.IMAGE_TAG }} $ACR/paypulse/$svc:${{ env.IMAGE_TAG }}
+            docker push $ACR/paypulse/$svc:${{ env.IMAGE_TAG }}
+          done
+
+      - name: Update paypulse-gitops image tags
+        env:
+          GITOPS_TOKEN: ${{ secrets.GITOPS_TOKEN }}
+          GITOPS_REPO: ${{ secrets.GITOPS_REPO }}
+          ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+        run: |
+          if [ -z "$GITOPS_TOKEN" ] || [ -z "$GITOPS_REPO" ]; then
+            echo "GITOPS_TOKEN/GITOPS_REPO not set — skipping GitOps promote (configure secrets to enable)."
+            exit 0
+          fi
+          git clone "https://x-access-token:${GITOPS_TOKEN}@github.com/${GITOPS_REPO}.git" gitops
+          TAG="${{ env.IMAGE_TAG }}"
+          if [ -n "$ECR_REGISTRY" ]; then
+            sed -i "s|tag: .*|tag: ${TAG}|g" gitops/environments/aws-prod/values.yaml
+            sed -i "s|repository: .*payment-api|repository: ${ECR_REGISTRY}/paypulse/payment-api|g" gitops/environments/aws-prod/values.yaml
+            sed -i "s|repository: .*ledger-worker|repository: ${ECR_REGISTRY}/paypulse/ledger-worker|g" gitops/environments/aws-prod/values.yaml
+            sed -i "s|repository: .*/paypulse/web|repository: ${ECR_REGISTRY}/paypulse/web|g" gitops/environments/aws-prod/values.yaml
+          fi
+          if [ -n "$ACR_LOGIN_SERVER" ]; then
+            sed -i "s|tag: .*|tag: ${TAG}|g" gitops/environments/azure-prod/values.yaml
+            sed -i "s|repository: .*payment-api|repository: ${ACR_LOGIN_SERVER}/paypulse/payment-api|g" gitops/environments/azure-prod/values.yaml
+            sed -i "s|repository: .*ledger-worker|repository: ${ACR_LOGIN_SERVER}/paypulse/ledger-worker|g" gitops/environments/azure-prod/values.yaml
+            sed -i "s|repository: .*/paypulse/web|repository: ${ACR_LOGIN_SERVER}/paypulse/web|g" gitops/environments/azure-prod/values.yaml
+          fi
+          cd gitops
+          git config user.name "paypulse-ci"
+          git config user.email "ci@paypulse.local"
+          git add environments/aws-prod/values.yaml environments/azure-prod/values.yaml
+          git commit -m "chore: promote images to ${TAG}" || echo "No gitops changes"
+          git push origin HEAD:main
