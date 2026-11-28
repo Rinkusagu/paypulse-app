@@ -25,18 +25,46 @@ start_kind() {
   command -v kubectl >/dev/null || { err "kubectl not installed"; exit 1; }
   command -v helm >/dev/null || { err "helm not installed"; exit 1; }
 
-  if ! kind get clusters 2>/dev/null | grep -qx "$KIND_CLUSTER_NAME"; then
-    log "Creating Kind cluster '$KIND_CLUSTER_NAME'..."
-    kind create cluster --name "$KIND_CLUSTER_NAME" --config "$ROOT_DIR/kind/cluster.yaml"
+  local expected_nodes=3
+  local ingress_manifest="https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.12.0/deploy/static/provider/kind/deploy.yaml"
+  local metrics_manifest="https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.7.2/components.yaml"
+  local metrics_patch="$ROOT_DIR/kind/metrics-server-patch.json"
+  local web_url="http://localhost:8080"
+  local api_url="http://localhost:8080/pay-api"
+
+  if kind get clusters 2>/dev/null | grep -qx "$KIND_CLUSTER_NAME"; then
+    local node_count
+    node_count="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"
+    if [[ "$node_count" == "$expected_nodes" ]]; then
+      log "Kind cluster '$KIND_CLUSTER_NAME' already exists ($node_count nodes)."
+    else
+      log "Cluster topology outdated ($node_count nodes, want $expected_nodes). Recreating..."
+      kind delete cluster --name "$KIND_CLUSTER_NAME"
+      log "Creating Kind cluster '$KIND_CLUSTER_NAME' (1 control-plane + 2 workers)..."
+      kind create cluster --name "$KIND_CLUSTER_NAME" --config "$ROOT_DIR/kind/cluster.yaml"
+    fi
   else
-    log "Kind cluster '$KIND_CLUSTER_NAME' already exists."
+    log "Creating Kind cluster '$KIND_CLUSTER_NAME' (1 control-plane + 2 workers)..."
+    kind create cluster --name "$KIND_CLUSTER_NAME" --config "$ROOT_DIR/kind/cluster.yaml"
   fi
+
+  log "Installing ingress-nginx for Kind..."
+  kubectl apply -f "$ingress_manifest"
+  kubectl wait --namespace ingress-nginx \
+    --for=condition=ready pod \
+    --selector=app.kubernetes.io/component=controller \
+    --timeout=180s
+
+  log "Installing metrics-server (kubectl top)..."
+  kubectl apply -f "$metrics_manifest"
+  kubectl -n kube-system patch deployment metrics-server --type=json --patch-file "$metrics_patch"
+  kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
 
   log "Building images..."
   docker build -t paypulse/payment-api:local -f docker/payment-api.Dockerfile .
   docker build -t paypulse/ledger-worker:local -f docker/ledger-worker.Dockerfile .
   docker build -t paypulse/web:local -f docker/web.Dockerfile \
-    --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 .
+    --build-arg NEXT_PUBLIC_API_URL="$api_url" .
 
   log "Loading images into Kind..."
   kind load docker-image paypulse/payment-api:local --name "$KIND_CLUSTER_NAME"
@@ -45,7 +73,6 @@ start_kind() {
 
   kubectl get ns "$KIND_NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$KIND_NAMESPACE"
 
-  # Apply local secrets from .env (not committed)
   # shellcheck disable=SC1091
   set -a
   source "$ROOT_DIR/.env"
@@ -63,14 +90,13 @@ start_kind() {
     exit 1
   fi
 
-  log "Deploying Helm chart..."
+  log "Deploying Helm chart (with Ingress)..."
   helm upgrade --install "$HELM_RELEASE" "$GITOPS_DIR/charts/paypulse" \
     --namespace "$KIND_NAMESPACE" \
     --create-namespace \
     -f "$values" \
-    --wait --timeout 5m
+    --wait --timeout 8m
 
-  # Optional ArgoCD Application if chart/manifest present
   if [[ -f "$GITOPS_DIR/environments/local/application.yaml" ]]; then
     log "Applying ArgoCD Application (requires ArgoCD installed in cluster)..."
     kubectl apply -f "$GITOPS_DIR/environments/local/application.yaml" || \
@@ -82,15 +108,9 @@ start_kind() {
   kubectl -n "$KIND_NAMESPACE" rollout status deploy/ledger-worker --timeout=180s
   kubectl -n "$KIND_NAMESPACE" rollout status deploy/web --timeout=180s
 
-  log "Port-forwarding services (background)..."
-  pkill -f "port-forward.*(8000:8000|8001:8001|3000:3000)" 2>/dev/null || true
-  kubectl -n "$KIND_NAMESPACE" port-forward svc/payment-api 8000:8000 >/tmp/paypulse-pf-api.log 2>&1 &
-  kubectl -n "$KIND_NAMESPACE" port-forward svc/ledger-worker 8001:8001 >/tmp/paypulse-pf-worker.log 2>&1 &
-  kubectl -n "$KIND_NAMESPACE" port-forward svc/web 3000:3000 >/tmp/paypulse-pf-web.log 2>&1 &
-  sleep 2
-  wait_http "http://localhost:8000/health" "payment-api (kind)"
-  wait_http "http://localhost:3000/api/health" "web (kind)"
-  log "Kind stack is up. Web UI: http://localhost:3000"
+  wait_http "$web_url/api/health" "web (ingress)"
+  wait_http "$api_url/health" "payment-api (ingress)"
+  log "Kind stack is up — Ingress: Web $web_url  API $api_url"
 }
 
 case "$MODE" in

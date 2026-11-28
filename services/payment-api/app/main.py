@@ -37,10 +37,17 @@ CORS_ORIGINS = [
     if o.strip()
 ]
 SERVICE_NAME = os.getenv("OTEL_SERVICE_NAME", "payment-api")
+# Public URL prefix when behind Ingress (e.g. /pay-api). Empty for Compose.
+API_PUBLIC_PREFIX = os.getenv("API_PUBLIC_PREFIX", "").rstrip("/")
+WEB_PUBLIC_URL = os.getenv("WEB_PUBLIC_URL", "http://localhost:8080")
 
 success_counter, failed_counter, duration_hist = setup_otel(SERVICE_NAME)
 
-app = FastAPI(title="PayPulse payment-api", version="1.0.0")
+app = FastAPI(
+    title="PayPulse payment-api",
+    version="1.0.0",
+    root_path=API_PUBLIC_PREFIX or "",
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -115,20 +122,22 @@ def db_conn() -> Iterator[Connection]:
 
 @app.get("/", response_class=HTMLResponse)
 def root() -> str:
-    return """<!DOCTYPE html>
+    p = API_PUBLIC_PREFIX
+    return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>PayPulse API</title>
 <style>
-body{font-family:Segoe UI,Arial,sans-serif;margin:2rem;background:#0c2433;color:#e8f2f6}
-a{color:#2ec4b6;margin-right:1rem} li{margin:.4rem 0}
+body{{font-family:Segoe UI,Arial,sans-serif;margin:2rem;background:#0c2433;color:#e8f2f6}}
+a{{color:#2ec4b6;margin-right:1rem}} li{{margin:.4rem 0}}
 </style></head>
 <body>
-<h1>PayPulse payment-api</h1>
+<h1>PayPulse payment-api (FastAPI)</h1>
 <p>Service is running. Useful links:</p>
 <ul>
-  <li><a href="/health">/health</a></li>
-  <li><a href="/ready">/ready</a></li>
-  <li><a href="http://localhost:3000">Web UI (Pay)</a></li>
-  <li><a href="http://localhost:3000/transactions">Web Transactions</a></li>
+  <li><a href="{p}/health">{p}/health</a></li>
+  <li><a href="{p}/ready">{p}/ready</a></li>
+  <li><a href="{p}/transactions">{p}/transactions</a></li>
+  <li><a href="{WEB_PUBLIC_URL}">Web UI (Pay)</a></li>
+  <li><a href="{WEB_PUBLIC_URL}/transactions">Web Transactions</a></li>
 </ul>
 </body></html>"""
 

@@ -2,8 +2,21 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: paypulse
 nodes:
+  # Ingress controller lands on the control-plane (ingress-ready label).
+  # Host 8080/8443 avoids Windows processes that often bind 127.0.0.1:80.
   - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
     extraPortMappings:
-      - containerPort: 30080
+      - containerPort: 80
         hostPort: 8080
         protocol: TCP
+      - containerPort: 443
+        hostPort: 8443
+        protocol: TCP
+  - role: worker
+  - role: worker

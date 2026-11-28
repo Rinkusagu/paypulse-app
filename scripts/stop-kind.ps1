@@ -28,13 +28,19 @@ Get-CimInstance Win32_Process -Filter "Name = 'kubectl.exe'" -ErrorAction Silent
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 if ($helm -and $kubectl) {
-  $status = & $helm -n $KindNamespace status $HelmRelease 2>$null
-  if ($LASTEXITCODE -eq 0) {
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $null = & $helm -n $KindNamespace status $HelmRelease 2>&1
+  $helmOk = ($LASTEXITCODE -eq 0)
+  $ErrorActionPreference = $prevEap
+  if ($helmOk) {
     Write-Log "Uninstalling Helm release '$HelmRelease'..."
     & $helm uninstall $HelmRelease -n $KindNamespace
   }
-  $ns = & $kubectl get ns $KindNamespace -o name 2>$null
-  if ($ns) {
+  $ErrorActionPreference = "Continue"
+  $ns = (& $kubectl get ns $KindNamespace -o name 2>&1 | Out-String).Trim()
+  $ErrorActionPreference = $prevEap
+  if ($ns -and $ns -notmatch "NotFound|Error") {
     Write-Log "Deleting namespace '$KindNamespace'..."
     & $kubectl delete namespace $KindNamespace --wait=false
   }

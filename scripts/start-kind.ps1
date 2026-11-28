@@ -1,4 +1,4 @@
-﻿# Start PayPulse on a local Kind cluster (all containers managed by Kubernetes).
+﻿# Start PayPulse on a local Kind cluster (1 control-plane + 2 workers + Ingress).
 $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $PSScriptRoot
@@ -9,8 +9,12 @@ $KindNamespace = if ($env:KIND_NAMESPACE) { $env:KIND_NAMESPACE } else { "paypul
 $HelmRelease = if ($env:HELM_RELEASE) { $env:HELM_RELEASE } else { "paypulse" }
 $GitopsDir = if ($env:GITOPS_DIR) { $env:GITOPS_DIR } else { Join-Path (Split-Path $RootDir -Parent) "paypulse-gitops" }
 $KindBin = Join-Path $env:LOCALAPPDATA "kind\kind.exe"
-$LogDir = Join-Path $env:TEMP "paypulse-kind"
-New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+$IngressManifest = "https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.12.0/deploy/static/provider/kind/deploy.yaml"
+$MetricsServerManifest = "https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.7.2/components.yaml"
+$MetricsServerPatch = Join-Path $RootDir "kind\metrics-server-patch.json"
+$ExpectedNodes = 3
+$WebPublicUrl = "http://localhost:8080"
+$ApiPublicUrl = "http://localhost:8080/pay-api"
 
 function Write-Log($msg) { Write-Host "[paypulse] $msg" }
 function Assert-Cmd($name, $fallback) {
@@ -28,7 +32,6 @@ if (-not (Test-Path (Join-Path $RootDir ".env"))) {
   Write-Log "Created .env from .env.example"
 }
 
-# Parse .env into a hashtable (simple KEY=VALUE lines)
 $EnvMap = @{}
 Get-Content (Join-Path $RootDir ".env") | ForEach-Object {
   $line = $_.Trim()
@@ -45,25 +48,53 @@ $clusters = @()
 try {
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
-  $clusters = @(& $kind get clusters 2>&1 | Where-Object { $_ -is [string] -or $_.ToString() } | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch "No kind clusters" })
+  $clusters = @(& $kind get clusters 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch "No kind clusters" })
   $ErrorActionPreference = $prevEap
 } catch {
   $clusters = @()
 }
-if (-not ($clusters | Where-Object { $_ -eq $KindClusterName })) {
-  Write-Log "Creating Kind cluster '$KindClusterName'..."
-  & $kind create cluster --name $KindClusterName --config (Join-Path $RootDir "kind\cluster.yaml")
-  if ($LASTEXITCODE -ne 0) { throw "kind create cluster failed" }
-} else {
-  Write-Log "Kind cluster '$KindClusterName' already exists."
+
+$needCreate = $true
+if ($clusters | Where-Object { $_ -eq $KindClusterName }) {
   & $kind export kubeconfig --name $KindClusterName | Out-Null
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $nodeCount = @(& $kubectl get nodes --no-headers 2>&1 | Where-Object { $_ -match "Ready|NotReady" }).Count
+  $ErrorActionPreference = $prevEap
+  $portMap = (docker ps --format "{{.Names}} {{.Ports}}" | Select-String "paypulse-control-plane").ToString()
+  $hasIngressPort = $portMap -match ":8080->80"
+  if ($nodeCount -eq $ExpectedNodes -and $hasIngressPort) {
+    Write-Log "Kind cluster '$KindClusterName' already exists ($nodeCount nodes, ingress :8080)."
+    $needCreate = $false
+  } else {
+    Write-Log "Cluster topology/ports outdated (nodes=$nodeCount, ports='$portMap'). Recreating..."
+    & $kind delete cluster --name $KindClusterName
+  }
 }
+
+if ($needCreate) {
+  Write-Log "Creating Kind cluster '$KindClusterName' (1 control-plane + 2 workers)..."
+  & $kind create cluster --name $KindClusterName --config (Join-Path $RootDir "kind\cluster.yaml")
+  if ($LASTEXITCODE -ne 0) { throw "kind create cluster failed (is host port 80/443 free?)" }
+}
+
+Write-Log "Installing ingress-nginx for Kind..."
+& $kubectl apply -f $IngressManifest | Out-Null
+& $kubectl wait --namespace ingress-nginx `
+  --for=condition=ready pod `
+  --selector=app.kubernetes.io/component=controller `
+  --timeout=180s
+
+Write-Log "Installing metrics-server (kubectl top)..."
+& $kubectl apply -f $MetricsServerManifest | Out-Null
+& $kubectl -n kube-system patch deployment metrics-server --type=json --patch-file $MetricsServerPatch | Out-Null
+& $kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
 
 Write-Log "Building images..."
 docker build -t paypulse/payment-api:local -f docker/payment-api.Dockerfile .
 docker build -t paypulse/ledger-worker:local -f docker/ledger-worker.Dockerfile .
 docker build -t paypulse/web:local -f docker/web.Dockerfile `
-  --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 .
+  --build-arg NEXT_PUBLIC_API_URL=$ApiPublicUrl .
 
 Write-Log "Loading images into Kind..."
 & $kind load docker-image paypulse/payment-api:local --name $KindClusterName
@@ -95,7 +126,7 @@ Write-Log "Applying secrets..."
 $values = Join-Path $GitopsDir "environments\local\values.yaml"
 if (-not (Test-Path $values)) { throw "Missing Helm values at $values" }
 
-Write-Log "Deploying Helm chart (mysql, redis, otel, payment-api, ledger-worker, web)..."
+Write-Log "Deploying Helm chart (with Ingress)..."
 & $helm upgrade --install $HelmRelease (Join-Path $GitopsDir "charts\paypulse") `
   --namespace $KindNamespace `
   --create-namespace `
@@ -107,26 +138,11 @@ Write-Log "Waiting for rollouts..."
 & $kubectl -n $KindNamespace rollout status deploy/ledger-worker --timeout=180s
 & $kubectl -n $KindNamespace rollout status deploy/web --timeout=180s
 
-# Stop any previous port-forwards for these ports
-Get-CimInstance Win32_Process -Filter "Name = 'kubectl.exe'" -ErrorAction SilentlyContinue |
-  Where-Object { $_.CommandLine -match "port-forward.*(8000:8000|8001:8001|3000:3000)" } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-
-Write-Log "Port-forwarding services..."
-Start-Process -FilePath $kubectl -ArgumentList @("-n", $KindNamespace, "port-forward", "svc/payment-api", "8000:8000") `
-  -WindowStyle Hidden -RedirectStandardOutput (Join-Path $LogDir "pf-api.log") -RedirectStandardError (Join-Path $LogDir "pf-api.err.log")
-Start-Process -FilePath $kubectl -ArgumentList @("-n", $KindNamespace, "port-forward", "svc/ledger-worker", "8001:8001") `
-  -WindowStyle Hidden -RedirectStandardOutput (Join-Path $LogDir "pf-worker.log") -RedirectStandardError (Join-Path $LogDir "pf-worker.err.log")
-Start-Process -FilePath $kubectl -ArgumentList @("-n", $KindNamespace, "port-forward", "svc/web", "3000:3000") `
-  -WindowStyle Hidden -RedirectStandardOutput (Join-Path $LogDir "pf-web.log") -RedirectStandardError (Join-Path $LogDir "pf-web.err.log")
-
-Start-Sleep -Seconds 3
-
 function Wait-Http($url, $name, $tries = 60) {
   for ($i = 1; $i -le $tries; $i++) {
     try {
-      $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2
-      if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 300) {
+      $code = & curl.exe -s -o NUL -w "%{http_code}" --max-time 3 $url
+      if ($code -match '^2') {
         Write-Log "$name is healthy ($url)"
         return
       }
@@ -136,13 +152,15 @@ function Wait-Http($url, $name, $tries = 60) {
   throw "$name did not become healthy: $url"
 }
 
-Wait-Http "http://localhost:8000/health" "payment-api (kind)"
-Wait-Http "http://localhost:8001/health" "ledger-worker (kind)"
-Wait-Http "http://localhost:3000/api/health" "web (kind)"
+Write-Log "Checking Ingress traffic on :8080..."
+Wait-Http "$WebPublicUrl/api/health" "web (ingress)"
+Wait-Http "$ApiPublicUrl/health" "payment-api (ingress)"
 
-Write-Log "Kind stack is up — all containers managed by the '$KindClusterName' cluster."
-Write-Log "  Web UI:         http://localhost:3000"
-Write-Log "  Transactions:   http://localhost:3000/transactions"
-Write-Log "  API:            http://localhost:8000"
-Write-Log "  Worker:         http://localhost:8001"
-Write-Log "Pods: kubectl -n $KindNamespace get pods"
+Write-Log "Kind stack is up — 1 control-plane + 2 workers, traffic via Ingress :8080."
+Write-Log "  Web UI:         $WebPublicUrl"
+Write-Log "  Transactions:   $WebPublicUrl/transactions"
+Write-Log "  API:            $ApiPublicUrl"
+Write-Log "  API health:     $ApiPublicUrl/health"
+Write-Log "Nodes: kubectl get nodes"
+Write-Log "Pods:  kubectl -n $KindNamespace get pods -o wide"
+Write-Log "Ing:   kubectl -n $KindNamespace get ingress"

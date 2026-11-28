@@ -34,10 +34,16 @@ Copy-Item .env.example .env   # once
 
 Bash equivalent: `./scripts/start.sh kind` / `./scripts/stop.sh kind [--cluster]`
 
+Kind topology: **1 control-plane + 2 workers**, traffic via **ingress-nginx** on host **:8080** (`/` → web, `/pay-api` → payment-api).
+
 Workloads in namespace `paypulse`: `mysql`, `redis`, `otel-collector`, `payment-api`, `ledger-worker`, `web`.
 
 ```powershell
-kubectl -n paypulse get pods
+kubectl get nodes
+kubectl top node                 # needs metrics-server (installed by start-kind)
+kubectl top pods -n paypulse
+kubectl -n paypulse get pods -o wide
+kubectl -n paypulse get ingress
 ```
 
 ### Docker Compose (optional local alternative)
@@ -48,22 +54,34 @@ docker compose up -d --build
 docker compose down
 ```
 
-## Local URLs (Kind or Compose)
+## Local URLs
+
+### Kind (Ingress)
+
+| Service | URL |
+|--------|-----|
+| **Web UI (Pay)** | http://localhost:8080 |
+| **Web Transactions** | http://localhost:8080/transactions |
+| payment-api (FastAPI home) | http://localhost:8080/pay-api/ |
+| API health | http://localhost:8080/pay-api/health |
+| API ready | http://localhost:8080/pay-api/ready |
+| API transactions | http://localhost:8080/pay-api/transactions |
+
+> Note: use the `/pay-api/...` paths. Plain `http://localhost:8080/health` hits the Next.js app and returns 404.
+
+### Compose
 
 | Service | URL |
 |--------|-----|
 | **Web UI (Pay)** | http://localhost:3000 |
 | **Web Transactions** | http://localhost:3000/transactions |
-| payment-api home | http://localhost:8000 |
-| API health | http://localhost:8000/health |
-| API ready | http://localhost:8000/ready |
-| ledger-worker home | http://localhost:8001 |
-| ledger-worker health | http://localhost:8001/health |
+| payment-api | http://localhost:8000 |
+| ledger-worker | http://localhost:8001 |
 
-**Where to see payment status**
+**Where to see payment status (Kind)**
 
-1. After pay: success message on http://localhost:3000 (`Queued …`)
-2. When committed: table on http://localhost:3000/transactions
+1. After pay: success message on http://localhost:8080 (`Queued …`)
+2. When committed: table on http://localhost:8080/transactions
 
 ## Tests
 
@@ -80,6 +98,15 @@ pytest -q
 ```
 Browser → Next.js web → payment-api → Redis → ledger-worker → MySQL
                               ↘ OTel Collector (debug)
+```
+
+## MySQL persistence (Kind)
+
+MySQL uses a **PersistentVolume** + **PersistentVolumeClaim** (`mysql-data` → `paypulse-mysql-pv`, hostPath on `paypulse-worker`).
+
+```powershell
+kubectl get pv,pvc -n paypulse
+kubectl -n paypulse get pod -l app=mysql -o wide
 ```
 
 ## View MySQL data
