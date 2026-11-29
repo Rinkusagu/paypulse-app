@@ -12,16 +12,6 @@ Companion repo: [`paypulse-gitops`](../paypulse-gitops) (Helm charts + ArgoCD Ap
 - OpenTelemetry collector for traces/metrics (debug export)
 - CI/CD: GitHub Actions (CI) + ArgoCD (CD)
 
-## Secrets (do not push to GitHub)
-
-```bash
-cp .env.example .env   # local only — never commit .env
-./scripts/check-secrets.sh          # Bash: verify nothing sensitive is tracked
-# .\scripts\check-secrets.ps1       # PowerShell
-```
-
-`.gitignore` blocks `.env`, keys, `*.tfvars`, kubeconfig, and credential files. Only `.env.example` (demo placeholders) is committed. See [SECURITY.md](SECURITY.md).
-
 ## Start / stop
 
 ### Kind (recommended — all containers managed by Kubernetes)
