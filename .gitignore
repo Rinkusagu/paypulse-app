@@ -1,14 +1,28 @@
-# Secrets and local env
+# Secrets and local env — NEVER commit these
 .env
 .env.*
 !.env.example
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
 *.pem
 *.key
+*.p12
+*.pfx
 credentials.json
+**/google-credentials*.json
+**/service-account*.json
 **/secrets.yaml
 **/secret.yaml
+secrets/
+*.secret
+*.secrets
+id_rsa
+id_ed25519
+*.kubeconfig
 
-# Terraform
+# Terraform (state + real var files with secrets)
 .terraform/
 *.tfstate
 *.tfstate.*
@@ -32,7 +46,6 @@ __pycache__/
 .Python
 .venv/
 venv/
-.env/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
@@ -53,6 +66,9 @@ Thumbs.db
 node_modules/
 apps/web/.next/
 apps/web/out/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 
-# Docker
+# Docker / logs
 *.log

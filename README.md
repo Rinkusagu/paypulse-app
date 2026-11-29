@@ -15,10 +15,12 @@ Companion repo: [`paypulse-gitops`](../paypulse-gitops) (Helm charts + ArgoCD Ap
 ## Secrets (do not push to GitHub)
 
 ```bash
-cp .env.example .env   # edit real passwords locally
+cp .env.example .env   # local only — never commit .env
+./scripts/check-secrets.sh          # Bash: verify nothing sensitive is tracked
+# .\scripts\check-secrets.ps1       # PowerShell
 ```
 
-`.gitignore` blocks `.env`, keys, `*.tfvars`, kubeconfig, and credential files. Only `.env.example` is committed.
+`.gitignore` blocks `.env`, keys, `*.tfvars`, kubeconfig, and credential files. Only `.env.example` (demo placeholders) is committed. See [SECURITY.md](SECURITY.md).
 
 ## Start / stop
 
@@ -114,14 +116,22 @@ kubectl -n paypulse get pod -l app=mysql -o wide
 
 ## View MySQL data
 
+Use the password from your local `.env` (`MYSQL_PASSWORD`). Demo default in `.env.example` is for local only.
+
 Kind:
 
 ```powershell
-kubectl -n paypulse exec -it deploy/mysql -- mysql -u paypulse -pchangeme_local_only paypulse -e "SELECT * FROM transactions ORDER BY created_at DESC;"
+kubectl -n paypulse exec -it deploy/mysql -- `
+  mysql -u paypulse -p"$env:MYSQL_PASSWORD" paypulse `
+  -e "SELECT * FROM transactions ORDER BY created_at DESC;"
 ```
 
 Compose:
 
 ```powershell
-docker compose exec mysql mysql -u paypulse -pchangeme_local_only paypulse -e "SELECT * FROM transactions ORDER BY created_at DESC;"
+docker compose exec mysql `
+  mysql -u paypulse -p"$env:MYSQL_PASSWORD" paypulse `
+  -e "SELECT * FROM transactions ORDER BY created_at DESC;"
 ```
+
+(Load `.env` first, or substitute your local password interactively with `-p` alone.)
