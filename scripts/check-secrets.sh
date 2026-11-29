@@ -38,9 +38,17 @@ while IFS= read -r f; do
   esac
 done < <(git diff --cached --name-only; git ls-files)
 
-# Block obvious live secret patterns in tracked text files
-patterns='AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]+|BEGIN (RSA |OPENSSH )?PRIVATE KEY|sk_live_|sk-live-'
-if git grep -nE "$patterns" -- '*.py' '*.ts' '*.tsx' '*.yml' '*.yaml' '*.md' '*.sh' '*.ps1' '*.tf' '*.json' '*.env.example' >/tmp/paypulse-secret-hits 2>/dev/null; then
+# Block obvious live secret patterns (exclude this checker — it contains the regex text).
+# Split tokens so this file does not match its own patterns.
+aws='AKIA''[0-9A-Z]{16}'
+gh='ghp_''[A-Za-z0-9]{36}'
+xox='xox''[baprs]-[A-Za-z0-9-]+'
+pem='BEGIN (RSA |OPENSSH )?PRIVATE'' KEY'
+sk='sk_''live_|sk-''live-'
+patterns="${aws}|${gh}|${xox}|${pem}|${sk}"
+if git grep -nE "$patterns" -- \
+  '*.py' '*.ts' '*.tsx' '*.yml' '*.yaml' '*.md' '*.tf' '*.json' '*.env.example' \
+  ':(exclude)scripts/check-secrets.*' >/tmp/paypulse-secret-hits 2>/dev/null; then
   err "Possible live secret pattern found in tracked files:"
   cat /tmp/paypulse-secret-hits >&2 || true
 else

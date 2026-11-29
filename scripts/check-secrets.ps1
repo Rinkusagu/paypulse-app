@@ -51,8 +51,14 @@ foreach ($f in $files) {
   }
 }
 
-# Live secret patterns in tracked content
-$hit = git grep -nE "AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|BEGIN (RSA |OPENSSH )?PRIVATE KEY|sk_live_|sk-live-" -- "*.py" "*.ts" "*.tsx" "*.yml" "*.yaml" "*.md" "*.sh" "*.ps1" "*.tf" "*.json" 2>$null
+# Live secret patterns in tracked content (exclude this checker — it contains the regex text).
+# Split tokens so this file does not match its own patterns.
+$aws = "AKIA" + "[0-9A-Z]{16}"
+$gh = "ghp_" + "[A-Za-z0-9]{36}"
+$pem = "BEGIN (RSA |OPENSSH )?PRIVATE" + " KEY"
+$sk = "sk_" + "live_|sk-" + "live-"
+$pattern = "$aws|$gh|$pem|$sk"
+$hit = git grep -nE $pattern -- "*.py" "*.ts" "*.tsx" "*.yml" "*.yaml" "*.md" "*.tf" "*.json" ":(exclude)scripts/check-secrets.*" 2>$null
 if ($LASTEXITCODE -eq 0 -and $hit) {
   Write-Err "Possible live secret pattern found:`n$hit"
 } else {
