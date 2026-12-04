@@ -16,8 +16,8 @@ from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse
-from pymysql.connections import Connection
 from pydantic import BaseModel, Field, field_validator
+from pymysql.connections import Connection
 
 from app.otel_setup import setup_otel
 
